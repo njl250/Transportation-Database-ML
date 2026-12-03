@@ -1,3 +1,4 @@
+
 -- =====================================================
 -- TRANSPORTATION DATABASE PROJECT
 -- COMPLETE DATABASE BUILD SCRIPT (CSDS 341)
@@ -13,12 +14,6 @@
 --   Run the notebook through Section 5 (Loading the Staging Tables)
 --   so that taxi_staging and bike_staging exist.
 --
--- !! WARNING: DESTRUCTIVE !!
---   Section 0 DROPS and recreates every permanent table, including
---   prediction and prediction_feature. Running this script deletes all
---   stored model predictions. Re-insert them afterwards with notebook
---   Section 9.2 (set RUN_PREDICTION_INSERT = True for that one run).
---
 -- Script outline
 --   0        Drop existing project tables
 --   1        Verify staging data
@@ -31,6 +26,7 @@
 --   29-38    Analytics view, analytical queries, index benchmarks
 --   39       Populate normalized feature store
 --   40       Final validation
+--   41       Selective Query 5: index experiment (taxi trips > 25 miles)
 --
 -- Conventions
 --   duration      : seconds (queries divide by 60 to report minutes)
@@ -1474,6 +1470,134 @@ SELECT
     COUNT(*) AS total_normalized_records,
     COUNT(DISTINCT trip_id) AS unique_trips
 FROM trip_feature;
+
+
+-- =====================================================
+-- 41. SELECTIVE QUERY 5: INDEX EXPERIMENT
+-- Follow-up to Section 34. The original Query 5 groups every
+-- weekday taxi trip under 20 miles into distance bands, so it
+-- reads most taxi rows and the (mode, distance) index did not
+-- help. This version keeps only long weekday taxi trips
+-- (distance > 25 miles), a small fraction of the table, to test
+-- whether a more selective range predicate lets the optimizer
+-- use idx_trip_mode_distance.
+--
+-- Procedure:
+--   1. Drop every experimental index on TRIP (the primary key
+--      index is kept) and refresh planner statistics.
+--   2. Measure selectivity of the new predicate.
+--   3. EXPLAIN (ANALYZE, BUFFERS) with no index (baseline).
+--   4. Create idx_trip_mode_distance and refresh statistics.
+--   5. EXPLAIN (ANALYZE, BUFFERS) again with the index.
+-- Run each EXPLAIN about three times and record the Execution
+-- Time, since the first run can be slower (cold cache).
+-- The HAVING COUNT(*) >= 100 filter is omitted because few trips
+-- exceed 25 miles.
+-- =====================================================
+
+-- 41.1 Drop all experimental indexes on TRIP.
+
+DROP INDEX IF EXISTS idx_trip_mode;
+DROP INDEX IF EXISTS idx_trip_mode_start_time;
+DROP INDEX IF EXISTS idx_trip_mode_distance;
+
+ANALYZE trip;
+
+
+-- Confirm that only the primary key index remains.
+
+SELECT indexname, indexdef
+FROM pg_indexes
+WHERE tablename = 'trip';
+
+
+-- 41.2 Selectivity of the new predicate.
+
+SELECT
+    COUNT(*) FILTER (WHERE distance > 25) AS long_taxi_trips,
+    COUNT(*)                              AS all_taxi_trips,
+    ROUND(
+        100.0 * COUNT(*) FILTER (WHERE distance > 25) / COUNT(*),
+        2
+    ) AS percent_selected
+FROM trip
+WHERE mode = 'taxi';
+
+
+-- 41.3 Query plan before indexing (Query5SelectiveBeforeIndex).
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT
+    CASE
+        WHEN hour BETWEEN 6 AND 9
+          OR hour BETWEEN 15 AND 18
+        THEN 'Rush Hour'
+        ELSE 'Non-Rush Hour'
+    END AS time_period,
+    ROUND((AVG(duration) / 60)::NUMERIC, 2)
+        AS average_duration_minutes,
+    COUNT(*) AS total_trips
+FROM trip_analytics
+WHERE mode = 'taxi'
+  AND is_weekend = FALSE
+  AND distance > 25
+  AND duration > 0
+GROUP BY 1
+ORDER BY 1;
+
+
+-- 41.4 Composite index on mode and distance.
+
+CREATE INDEX idx_trip_mode_distance
+ON trip (mode, distance);
+
+ANALYZE trip;
+
+
+-- 41.5 Query plan after indexing (Query5SelectiveAfterIndex).
+-- Look for "Index Scan" or "Bitmap Index Scan using
+-- idx_trip_mode_distance" on trip instead of "Seq Scan on trip".
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT
+    CASE
+        WHEN hour BETWEEN 6 AND 9
+          OR hour BETWEEN 15 AND 18
+        THEN 'Rush Hour'
+        ELSE 'Non-Rush Hour'
+    END AS time_period,
+    ROUND((AVG(duration) / 60)::NUMERIC, 2)
+        AS average_duration_minutes,
+    COUNT(*) AS total_trips
+FROM trip_analytics
+WHERE mode = 'taxi'
+  AND is_weekend = FALSE
+  AND distance > 25
+  AND duration > 0
+GROUP BY 1
+ORDER BY 1;
+
+
+-- 41.6 Query results: long weekday taxi trips, rush hour vs.
+-- non-rush hour.
+
+SELECT
+    CASE
+        WHEN hour BETWEEN 6 AND 9
+          OR hour BETWEEN 15 AND 18
+        THEN 'Rush Hour'
+        ELSE 'Non-Rush Hour'
+    END AS time_period,
+    ROUND((AVG(duration) / 60)::NUMERIC, 2)
+        AS average_duration_minutes,
+    COUNT(*) AS total_trips
+FROM trip_analytics
+WHERE mode = 'taxi'
+  AND is_weekend = FALSE
+  AND distance > 25
+  AND duration > 0
+GROUP BY 1
+ORDER BY 1;
 
 
 -- =====================================================
