@@ -58,7 +58,3 @@ The dataset is balanced between transportation modes for classification purposes
 - Feature retrieval performance comparisons
 - Machine learning classification using Naive Bayes and Logistic Regression
 - Prediction storage and database auditing
-
-## Notes
-
-This repository contains project code and documentation. Raw datasets and database credentials are not included.
