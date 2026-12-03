@@ -4,4 +4,5 @@
 __pycache__/
 .ipynb_checkpoints/
 *.pyc
-.DS_Storenyc_transportation_data/ 
+.DS_Store
+nyc_transportation_data/
